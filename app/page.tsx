@@ -1,0 +1,193 @@
+"use client";
+
+import { ChangeEvent, DragEvent, useMemo, useRef, useState } from "react";
+
+type PaperSize = "A4" | "A5" | "A6" | "A7";
+type StyleMode = "photo" | "polaroid";
+type Orientation = "portrait" | "landscape";
+type PolaroidShape = "vertical" | "horizontal" | "square" | "custom";
+type PageMargin = "standard" | "zero";
+type Photo = { id:string; url:string; file:File; zoom:number; rotation:number; offsetX:number; offsetY:number };
+
+const paperPixels: Record<PaperSize,[number,number]> = { A4:[2480,3508], A5:[1748,2480], A6:[1240,1748], A7:[874,1240] };
+const paperPoints: Record<PaperSize,[number,number]> = { A4:[595.28,841.89], A5:[419.53,595.28], A6:[297.64,419.53], A7:[209.76,297.64] };
+const presetSizes: Record<Exclude<PolaroidShape,"custom">,[number,number]> = { vertical:[2.5,3.5], horizontal:[3.5,2.5], square:[3,3] };
+
+function bestGrid(count:number,width:number,height:number) {
+  if (!count) return { cols:1, rows:1 };
+  let best = { cols:1, rows:count, score:-Infinity };
+  for (let cols=1; cols<=count; cols++) {
+    const rows=Math.ceil(count/cols), empty=cols*rows-count, cellW=width/cols, cellH=height/rows;
+    const score=cellW*cellH*count-empty*cellW*cellH*.8-Math.abs(Math.log(cellW/cellH))*.12e6;
+    if (score>best.score) best={cols,rows,score};
+  }
+  return best;
+}
+
+function fixedLayout(pageW:number,pageH:number,itemW:number,itemH:number,gap:number,margin:number) {
+  const usableW=Math.max(0,pageW-margin*2), usableH=Math.max(0,pageH-margin*2);
+  const cols=Math.max(0,Math.floor((usableW+gap)/(itemW+gap)));
+  const rows=Math.max(0,Math.floor((usableH+gap)/(itemH+gap)));
+  return { cols,rows,perPage:cols*rows, usableW,usableH };
+}
+
+function fittedPolaroidLayout(count:number,pageW:number,pageH:number,aspect:number,gap:number,margin:number) {
+  const safeCount=Math.max(1,count), usableW=Math.max(0,pageW-margin*2), usableH=Math.max(0,pageH-margin*2);
+  let best={ cols:1, rows:safeCount, itemW:usableW, itemH:usableW/aspect, perPage:safeCount, score:-Infinity };
+  for (let cols=1; cols<=safeCount; cols++) {
+    const rows=Math.ceil(safeCount/cols);
+    const maxW=(usableW-gap*(cols-1))/cols, maxH=(usableH-gap*(rows-1))/rows;
+    if (maxW<=0||maxH<=0) continue;
+    let itemW=maxW, itemH=itemW/aspect;
+    if (itemH>maxH) { itemH=maxH; itemW=itemH*aspect; }
+    const empty=cols*rows-safeCount;
+    const score=itemW*itemH*safeCount-empty*itemW*itemH*.15;
+    if (score>best.score) best={ cols,rows,itemW,itemH,perPage:safeCount,score };
+  }
+  return { ...best, itemW:Math.floor(best.itemW), itemH:Math.floor(best.itemH), usableW, usableH };
+}
+
+function loadImage(url:string) {
+  return new Promise<HTMLImageElement>((resolve,reject)=>{ const image=new Image(); image.onload=()=>resolve(image); image.onerror=reject; image.src=url; });
+}
+
+function drawAdjusted(ctx:CanvasRenderingContext2D,image:HTMLImageElement,photo:Photo,x:number,y:number,w:number,h:number) {
+  const quarterTurns=Math.abs(Math.round(photo.rotation/90))%2;
+  const sourceW=quarterTurns?image.naturalHeight:image.naturalWidth;
+  const sourceH=quarterTurns?image.naturalWidth:image.naturalHeight;
+  const cover=Math.max(w/sourceW,h/sourceH);
+  const drawW=image.naturalWidth*cover*photo.zoom, drawH=image.naturalHeight*cover*photo.zoom;
+  ctx.save(); ctx.beginPath(); ctx.rect(x,y,w,h); ctx.clip();
+  ctx.translate(x+w/2+(photo.offsetX/100)*w,y+h/2+(photo.offsetY/100)*h);
+  ctx.rotate(photo.rotation*Math.PI/180); ctx.drawImage(image,-drawW/2,-drawH/2,drawW,drawH); ctx.restore();
+}
+
+function ascii(value:string) { return new TextEncoder().encode(value); }
+function concatBytes(parts:Uint8Array[]) { const length=parts.reduce((n,p)=>n+p.length,0), out=new Uint8Array(length); let at=0; parts.forEach((p)=>{out.set(p,at);at+=p.length;}); return out; }
+function dataUrlBytes(dataUrl:string) { const binary=atob(dataUrl.split(",")[1]); const out=new Uint8Array(binary.length); for(let i=0;i<binary.length;i++) out[i]=binary.charCodeAt(i); return out; }
+
+function buildRgbPdf(pages:{jpeg:Uint8Array;widthPx:number;heightPx:number;widthPt:number;heightPt:number}[]) {
+  const objectCount=2+pages.length*3;
+  const objects:(Uint8Array|null)[]=Array(objectCount+1).fill(null);
+  objects[1]=ascii("<< /Type /Catalog /Pages 2 0 R >>");
+  const kids=pages.map((_,i)=>`${3+i*3} 0 R`).join(" ");
+  objects[2]=ascii(`<< /Type /Pages /Count ${pages.length} /Kids [${kids}] >>`);
+  pages.forEach((page,i)=>{
+    const pageObj=3+i*3, imageObj=pageObj+1, contentObj=pageObj+2;
+    objects[pageObj]=ascii(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${page.widthPt.toFixed(2)} ${page.heightPt.toFixed(2)}] /Resources << /XObject << /Im0 ${imageObj} 0 R >> >> /Contents ${contentObj} 0 R >>`);
+    objects[imageObj]=concatBytes([ascii(`<< /Type /XObject /Subtype /Image /Width ${page.widthPx} /Height ${page.heightPx} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${page.jpeg.length} >>\nstream\n`),page.jpeg,ascii("\nendstream")]);
+    const command=`q\n${page.widthPt.toFixed(2)} 0 0 ${page.heightPt.toFixed(2)} 0 0 cm\n/Im0 Do\nQ`;
+    objects[contentObj]=ascii(`<< /Length ${ascii(command).length} >>\nstream\n${command}\nendstream`);
+  });
+  const parts=[ascii("%PDF-1.4\n%âãÏÓ\n")], offsets=Array(objectCount+1).fill(0); let length=parts[0].length;
+  for(let i=1;i<=objectCount;i++){ offsets[i]=length; const block=concatBytes([ascii(`${i} 0 obj\n`),objects[i]!,ascii("\nendobj\n")]); parts.push(block); length+=block.length; }
+  const xrefAt=length;
+  let xref=`xref\n0 ${objectCount+1}\n0000000000 65535 f \n`;
+  for(let i=1;i<=objectCount;i++) xref+=`${String(offsets[i]).padStart(10,"0")} 00000 n \n`;
+  xref+=`trailer\n<< /Size ${objectCount+1} /Root 1 0 R >>\nstartxref\n${xrefAt}\n%%EOF`;
+  parts.push(ascii(xref)); return concatBytes(parts);
+}
+
+export default function Home() {
+  const [photos,setPhotos]=useState<Photo[]>([]), [targetCount,setTargetCount]=useState(9);
+  const [paper,setPaper]=useState<PaperSize>("A4"), [mode,setMode]=useState<StyleMode>("polaroid"), [orientation,setOrientation]=useState<Orientation>("portrait");
+  const [frameColor,setFrameColor]=useState("#ffffff"), [polaroidPadding,setPolaroidPadding]=useState(5), [gap,setGap]=useState(10);
+  const [polaroidShape,setPolaroidShape]=useState<PolaroidShape>("vertical"), [customWidth,setCustomWidth]=useState(2.5), [customHeight,setCustomHeight]=useState(3.5);
+  const [pageMargin,setPageMargin]=useState<PageMargin>("standard"), [previewPage,setPreviewPage]=useState(0);
+  const [dragging,setDragging]=useState(false), [downloading,setDownloading]=useState(false), [editingId,setEditingId]=useState<string|null>(null);
+  const inputRef=useRef<HTMLInputElement>(null), dragRef=useRef<{x:number;y:number;offsetX:number;offsetY:number}|null>(null);
+
+  const [baseW,baseH]=paperPixels[paper], [basePtW,basePtH]=paperPoints[paper];
+  const pageW=orientation==="portrait"?baseW:baseH, pageH=orientation==="portrait"?baseH:baseW;
+  const pagePtW=orientation==="portrait"?basePtW:basePtH, pagePtH=orientation==="portrait"?basePtH:basePtW;
+  const ratio=pageW/pageH, previewWidth=720, previewHeight=previewWidth/ratio;
+  const [polaroidWidthIn,polaroidHeightIn]=polaroidShape==="custom"?[customWidth,customHeight]:presetSizes[polaroidShape];
+  const exportGap=Math.round((gap/previewWidth)*pageW), marginPx=pageMargin==="zero"?0:75;
+  const polaroidAspect=polaroidWidthIn/polaroidHeightIn;
+  const fitted=useMemo(()=>fittedPolaroidLayout(Math.max(photos.length,targetCount),pageW,pageH,polaroidAspect,exportGap,marginPx),[photos.length,targetCount,pageW,pageH,polaroidAspect,exportGap,marginPx]);
+  const itemW=fitted.itemW, itemH=fitted.itemH;
+  const fixed=useMemo(()=>fixedLayout(pageW,pageH,itemW,itemH,exportGap,marginPx),[pageW,pageH,itemW,itemH,exportGap,marginPx]);
+  const adaptive=useMemo(()=>bestGrid(Math.max(photos.length,targetCount),previewWidth,previewHeight),[photos.length,targetCount,previewHeight]);
+  const perPage=mode==="polaroid"?fitted.perPage:targetCount;
+  const totalPages=perPage>0?Math.max(1,Math.ceil(targetCount/perPage)):1;
+  const safePreviewPage=Math.min(previewPage,totalPages-1);
+  const invalidFixed=mode==="polaroid"&&fixed.perPage===0;
+  const displayCols=mode==="polaroid"?Math.max(1,fitted.cols):adaptive.cols;
+  const pageStart=mode==="polaroid"?safePreviewPage*Math.max(1,perPage):0;
+  const displayedCount=mode==="polaroid"?Math.min(Math.max(1,perPage),Math.max(0,targetCount-pageStart)):targetCount;
+  const slots=Array.from({length:displayedCount},(_,i)=>photos[pageStart+i]);
+  const previewItemW=mode==="polaroid"?(itemW/pageW)*100:undefined;
+  const previewItemH=mode==="polaroid"?(itemH/pageH)*100:undefined;
+
+  function changeTarget(next:number){const safe=Math.max(1,Math.min(30,next));setTargetCount(safe);setPhotos((current)=>{current.slice(safe).forEach((p)=>URL.revokeObjectURL(p.url));return current.slice(0,safe);});}
+  function addFiles(files:FileList|File[]){const accepted=Array.from(files).filter((f)=>f.type.startsWith("image/"));setPhotos((current)=>{const space=Math.max(0,targetCount-current.length);return [...current,...accepted.slice(0,space).map((file)=>({id:`${file.name}-${file.lastModified}-${crypto.randomUUID()}`,file,url:URL.createObjectURL(file),zoom:1,rotation:0,offsetX:0,offsetY:0}))];});}
+  function onFiles(event:ChangeEvent<HTMLInputElement>){if(event.target.files)addFiles(event.target.files);event.target.value="";}
+  function onDrop(event:DragEvent<HTMLDivElement>){event.preventDefault();setDragging(false);addFiles(event.dataTransfer.files);}
+  function removePhoto(id:string){setPhotos((current)=>{const p=current.find((x)=>x.id===id);if(p)URL.revokeObjectURL(p.url);return current.filter((x)=>x.id!==id);});}
+  function updatePhoto(id:string,changes:Partial<Photo>){setPhotos((current)=>current.map((p)=>p.id===id?{...p,...changes}:p));}
+  const editingPhoto=photos.find((p)=>p.id===editingId)??null;
+  function startReposition(event:React.PointerEvent<HTMLDivElement>){if(!editingPhoto)return;event.currentTarget.setPointerCapture(event.pointerId);dragRef.current={x:event.clientX,y:event.clientY,offsetX:editingPhoto.offsetX,offsetY:editingPhoto.offsetY};}
+  function reposition(event:React.PointerEvent<HTMLDivElement>){if(!editingPhoto||!dragRef.current)return;const rect=event.currentTarget.getBoundingClientRect();updatePhoto(editingPhoto.id,{offsetX:Math.max(-75,Math.min(75,dragRef.current.offsetX+(event.clientX-dragRef.current.x)/rect.width*100)),offsetY:Math.max(-75,Math.min(75,dragRef.current.offsetY+(event.clientY-dragRef.current.y)/rect.height*100))});}
+
+  async function renderPages(){
+    const images=await Promise.all(photos.map((p)=>loadImage(p.url))), results:{jpeg:Uint8Array;widthPx:number;heightPx:number;widthPt:number;heightPt:number}[]=[];
+    const pageCount=mode==="polaroid"?Math.max(1,Math.ceil(photos.length/fitted.perPage)):1;
+    for(let pageIndex=0;pageIndex<pageCount;pageIndex++){
+      const canvas=document.createElement("canvas");canvas.width=pageW;canvas.height=pageH;const ctx=canvas.getContext("2d",{alpha:false});if(!ctx)continue;
+      ctx.fillStyle="#ffffff";ctx.fillRect(0,0,pageW,pageH);
+      if(mode==="polaroid"){
+        const pagePhotos=photos.slice(pageIndex*fitted.perPage,(pageIndex+1)*fitted.perPage);
+        pagePhotos.forEach((photo,index)=>{const globalIndex=pageIndex*fitted.perPage+index,col=index%fitted.cols,row=Math.floor(index/fitted.cols);const x=marginPx+col*(itemW+exportGap),y=marginPx+row*(itemH+exportGap);ctx.fillStyle=frameColor;ctx.fillRect(x,y,itemW,itemH);const pad=Math.max(2,itemW*polaroidPadding/100),bottom=itemH*.2;drawAdjusted(ctx,images[globalIndex],photo,x+pad,y+pad,itemW-pad*2,itemH-bottom-pad);});
+      } else {
+        const grid=bestGrid(photos.length,pageW,pageH),margin=pageMargin==="zero"?0:75,cellW=(pageW-margin*2-exportGap*(grid.cols-1))/grid.cols,cellH=(pageH-margin*2-exportGap*(grid.rows-1))/grid.rows;
+        photos.forEach((photo,index)=>{const col=index%grid.cols,row=Math.floor(index/grid.cols);drawAdjusted(ctx,images[index],photo,margin+col*(cellW+exportGap),margin+row*(cellH+exportGap),cellW,cellH);});
+      }
+      results.push({jpeg:dataUrlBytes(canvas.toDataURL("image/jpeg",.96)),widthPx:pageW,heightPx:pageH,widthPt:pagePtW,heightPt:pagePtH});
+    }
+    return results;
+  }
+
+  async function downloadPdf(){if(!photos.length||invalidFixed)return;setDownloading(true);try{const pages=await renderPages();const pdf=buildRgbPdf(pages);const url=URL.createObjectURL(new Blob([pdf],{type:"application/pdf"}));const link=document.createElement("a");link.href=url;link.download=`noovah-grid-${paper.toLowerCase()}-300dpi-rgb.pdf`;link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}finally{setDownloading(false);}}
+
+  return <main>
+    <header className="topbar"><a className="brand" href="#top" aria-label="Noovah Grids home"><span className="brandMark"><i/><i/><i/><i/></span><span>NOOVAH <b>GRIDS</b></span></a><p>Private by design · Your photos stay in your browser</p></header>
+    <section className="hero" id="top"><div><p className="eyebrow">PRINT-READY PHOTO LAYOUTS</p><h1>Turn your photos into a <em>perfect grid.</em></h1><p className="intro">Choose up to 30 photos. Create fixed-size Polaroids or full-page grids and export a multi-page, 300 DPI RGB PDF.</p></div><div className="heroStamp"><span>300</span><small>DPI PDF</small></div></section>
+    <section className="workspace">
+      <aside className="controls" aria-label="Grid settings">
+        <div className="step"><span>01</span><div><b>Choose photo count</b><small>How many images are in your grid?</small></div></div>
+        <div className="countControl"><button onClick={()=>changeTarget(targetCount-1)} aria-label="Remove one photo slot">−</button><strong>{targetCount}</strong><button onClick={()=>changeTarget(targetCount+1)} aria-label="Add one photo slot">+</button></div>
+        <input className="range" type="range" min="1" max="30" value={targetCount} onChange={(e)=>changeTarget(Number(e.target.value))} aria-label="Number of photos"/>
+        <div className="step"><span>02</span><div><b>Choose a style</b><small>Switch anytime without losing photos.</small></div></div>
+        <div className="segmented"><button className={mode==="polaroid"?"active":""} onClick={()=>{setMode("polaroid");setPreviewPage(0);}}><span className="miniPolaroid"/>Polaroid</button><button className={mode==="photo"?"active":""} onClick={()=>{setMode("photo");setPreviewPage(0);}}><span className="miniPhoto"/>Photo only</button></div>
+        {mode==="polaroid"&&<div className="polaroidOptions">
+          <p className="controlTitle">Polaroid size</p>
+          <div className="shapeOptions">{(["vertical","horizontal","square","custom"] as PolaroidShape[]).map((shape)=><button key={shape} className={polaroidShape===shape?"active":""} onClick={()=>setPolaroidShape(shape)}>{shape}</button>)}</div>
+          {polaroidShape==="custom"&&<div className="customSize"><label>Width (in)<input type="number" min="1" max="12" step="0.1" value={customWidth} onChange={(e)=>setCustomWidth(Math.max(1,Number(e.target.value)||1))}/></label><label>Height (in)<input type="number" min="1" max="12" step="0.1" value={customHeight} onChange={(e)=>setCustomHeight(Math.max(1,Number(e.target.value)||1))}/></label></div>}
+          <div className="sizeReadout"><b>{polaroidWidthIn} × {polaroidHeightIn} ratio</b><span>{invalidFixed?"Too large for this page":`${targetCount} on one ${paper} page · max fit`}</span></div>
+        </div>}
+        <div className="step"><span>03</span><div><b>Print settings</b><small>RGB PDF rasterized at true 300 DPI.</small></div></div>
+        <label>Paper size<select value={paper} onChange={(e)=>{setPaper(e.target.value as PaperSize);setPreviewPage(0);}}><option>A4</option><option>A5</option><option>A6</option><option>A7</option></select></label>
+        <div className="orientation"><button className={orientation==="portrait"?"active":""} onClick={()=>{setOrientation("portrait");setPreviewPage(0);}}>▯ Portrait</button><button className={orientation==="landscape"?"active":""} onClick={()=>{setOrientation("landscape");setPreviewPage(0);}}>▭ Landscape</button></div>
+        <p className="controlTitle">Whole-page margin</p><div className="orientation"><button className={pageMargin==="standard"?"active":""} onClick={()=>setPageMargin("standard")}>¼″ margin</button><button className={pageMargin==="zero"?"active":""} onClick={()=>setPageMargin("zero")}>Zero / borderless</button></div>
+        <label>Item spacing <output>{gap}px</output><input aria-label="Grid spacing" className="range" type="range" min="0" max="24" value={gap} onChange={(e)=>setGap(Number(e.target.value))}/></label>
+        {mode==="polaroid"&&<><label>Padding thickness <output>{polaroidPadding}%</output><input aria-label="Polaroid padding thickness" className="range" type="range" min="1" max="12" value={polaroidPadding} onChange={(e)=>setPolaroidPadding(Number(e.target.value))}/></label><label>Frame color<input className="color" type="color" value={frameColor} onChange={(e)=>setFrameColor(e.target.value)}/></label></>}
+        {invalidFixed&&<p className="sizeError">This Polaroid size does not fit the selected page. Choose a larger page, rotate it, use zero margin, or reduce the custom size.</p>}
+        <button className="download" disabled={!photos.length||downloading||invalidFixed} onClick={downloadPdf}>{downloading?"Building PDF…":`Download ${paper} · 300 DPI PDF`}<span>↓</span></button>
+        <p className="pdfNote">DeviceRGB · physical page size · Polaroids auto-fit one page</p>
+      </aside>
+      <div className="creator">
+        <div className="creatorHead"><div><p className="eyebrow">LIVE PREVIEW</p><h2>Your grid</h2></div><span>{photos.length} of {targetCount} photos added</span></div>
+        {mode==="polaroid"&&totalPages>1&&<div className="pageNav"><button disabled={safePreviewPage===0} onClick={()=>setPreviewPage(Math.max(0,safePreviewPage-1))}>←</button><span>Page {safePreviewPage+1} of {totalPages}</span><button disabled={safePreviewPage===totalPages-1} onClick={()=>setPreviewPage(Math.min(totalPages-1,safePreviewPage+1))}>→</button></div>}
+        <div className={`paper ${orientation} ${pageMargin==="zero"?"zeroMargin":""}`} style={{aspectRatio:`${ratio}`,"--cols":displayCols,"--gap":`${gap}px`,"--item-w":previewItemW?`${previewItemW}%`:"auto","--item-h":previewItemH?`${previewItemH}%`:"auto"} as React.CSSProperties}>
+          <div className={`grid ${mode==="polaroid"?"fixedGrid":""}`}>
+            {slots.map((photo,index)=>photo?<div className={`cell ${mode}`} key={photo.id} onDoubleClick={()=>setEditingId(photo.id)} title="Double-click to edit" style={mode==="polaroid"?{background:frameColor,"--polaroid-pad":`${polaroidPadding}%`} as React.CSSProperties:undefined}><div className="photoViewport"><img src={photo.url} alt={`Selected photo ${pageStart+index+1}`} style={{transform:`translate(calc(-50% + ${photo.offsetX}%), calc(-50% + ${photo.offsetY}%)) scale(${photo.zoom}) rotate(${photo.rotation}deg)`}}/></div><button className="editPhoto" onClick={()=>setEditingId(photo.id)} aria-label={`Crop and adjust photo ${pageStart+index+1}`}>✦ Edit</button><button className="remove" onClick={()=>removePhoto(photo.id)} aria-label={`Remove photo ${pageStart+index+1}`}>×</button></div>:<button className="empty" key={`slot-${pageStart+index}`} onClick={()=>inputRef.current?.click()}><span>+</span><small>{pageStart+index+1}</small></button>)}
+          </div>
+        </div>
+        <p className="doubleClickHint">Tip: double-click any photo to crop, zoom, rotate, or reposition it.</p>
+        <div className={`dropzone ${dragging?"dragging":""}`} onDragOver={(e)=>{e.preventDefault();setDragging(true);}} onDragLeave={()=>setDragging(false)} onDrop={onDrop} onClick={()=>inputRef.current?.click()} role="button" tabIndex={0} onKeyDown={(e)=>e.key==="Enter"&&inputRef.current?.click()}><input ref={inputRef} type="file" accept="image/*" multiple onChange={onFiles} hidden/><span className="uploadIcon">↑</span><div><b>Drop your photos here</b><small>or click to browse · JPG, PNG, WEBP</small></div><button>Choose photos</button></div>
+      </div>
+    </section>
+    {editingPhoto&&<div className="editorBackdrop" role="presentation" onMouseDown={(e)=>e.target===e.currentTarget&&setEditingId(null)}><section className="photoEditor" role="dialog" aria-modal="true" aria-label="Edit individual photo"><div className="editorHead"><div><p className="eyebrow">INDIVIDUAL PHOTO</p><h2>Crop & adjust</h2></div><button onClick={()=>setEditingId(null)} aria-label="Close photo editor">×</button></div><div className="editorBody"><div className="editStageWrap"><div className="editStage" style={{aspectRatio:`${Math.max(1,itemW-(itemW*polaroidPadding/100)*2)}/${Math.max(1,itemH*.8-(itemW*polaroidPadding/100))}`}} onPointerDown={startReposition} onPointerMove={reposition} onPointerUp={()=>{dragRef.current=null;}} onPointerCancel={()=>{dragRef.current=null;}}><img draggable="false" src={editingPhoto.url} alt="Photo being edited" style={{transform:`translate(calc(-50% + ${editingPhoto.offsetX}%), calc(-50% + ${editingPhoto.offsetY}%)) scale(${editingPhoto.zoom}) rotate(${editingPhoto.rotation}deg)`}}/><span>Drag to reposition</span></div></div><div className="editTools"><label>Zoom <output>{Math.round(editingPhoto.zoom*100)}%</output><input aria-label="Photo zoom" className="range" type="range" min="1" max="3" step=".01" value={editingPhoto.zoom} onChange={(e)=>updatePhoto(editingPhoto.id,{zoom:Number(e.target.value)})}/></label><div className="rotateTools"><button onClick={()=>updatePhoto(editingPhoto.id,{rotation:editingPhoto.rotation-90})}>↶ Rotate left</button><button onClick={()=>updatePhoto(editingPhoto.id,{rotation:editingPhoto.rotation+90})}>↷ Rotate right</button></div><p>Position: {Math.round(editingPhoto.offsetX)}, {Math.round(editingPhoto.offsetY)} · Rotation: {editingPhoto.rotation}°</p><button className="resetEdit" onClick={()=>updatePhoto(editingPhoto.id,{zoom:1,rotation:0,offsetX:0,offsetY:0})}>Reset photo</button></div></div><div className="editorFooter"><small>Changes apply only to this image and its PDF output.</small><button onClick={()=>setEditingId(null)}>Done</button></div></section></div>}
+    <footer><span>NOOVAH GRIDS</span><p>Arrange beautifully. Print confidently.</p><small>All processing happens locally in your browser.</small></footer>
+  </main>;
+}
