@@ -70,7 +70,7 @@ h1 em { color:var(--orange); font-weight:400; }
 .creatorHead .eyebrow { margin-bottom:6px; }
 .creatorHead h2 { margin:0; font:36px Georgia,serif; font-weight:400; }
 .creatorHead>span { color:#737d76; font-size:11px; }
-.paper { --cols:3; --gap:10px; --item-w:auto; --item-h:auto; width:min(100%,780px); margin:auto; background:#fff; box-shadow:0 15px 45px #2830281a; padding:2.5%; transition:aspect-ratio .25s; }
+.paper { --cols:3; --gap:10px; --item-w:auto; --item-h:auto; --page-bg:#f4f1e8; width:min(100%,780px); margin:auto; background:var(--page-bg); box-shadow:0 15px 45px #2830281a; padding:2.5%; transition:aspect-ratio .25s; }
 .paper.landscape { width:min(100%,860px); }
 .paper.zeroMargin { padding:0; }
 .grid { width:100%; height:100%; display:grid; grid-template-columns:repeat(var(--cols),minmax(0,1fr)); grid-auto-rows:minmax(0,1fr); gap:var(--gap); }

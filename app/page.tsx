@@ -11,6 +11,7 @@ type Photo = { id:string; url:string; file:File; zoom:number; rotation:number; o
 const paperPixels: Record<PaperSize,[number,number]> = { A4:[2480,3508], A5:[1748,2480], A6:[1240,1748], A7:[874,1240] };
 const paperPoints: Record<PaperSize,[number,number]> = { A4:[595.28,841.89], A5:[419.53,595.28], A6:[297.64,419.53], A7:[209.76,297.64] };
 const presetSizes: Record<Exclude<PolaroidShape,"custom">,[number,number]> = { vertical:[2.5,3.5], horizontal:[3.5,2.5], square:[3,3] };
+const printBackground="#f4f1e8";
 
 function bestGrid(count:number,width:number,height:number) {
   if (!count) return { cols:1, rows:1 };
@@ -153,7 +154,7 @@ export default function Home() {
     const pageCount=mode==="polaroid"?Math.max(1,Math.ceil(exportPhotos.length/fitted.perPage)):1;
     for(let pageIndex=0;pageIndex<pageCount;pageIndex++){
       const canvas=document.createElement("canvas");canvas.width=pageW;canvas.height=pageH;const ctx=canvas.getContext("2d",{alpha:false});if(!ctx)continue;
-      ctx.fillStyle="#ffffff";ctx.fillRect(0,0,pageW,pageH);
+      ctx.fillStyle=printBackground;ctx.fillRect(0,0,pageW,pageH);
       if(mode==="polaroid"){
         const pagePhotos=exportPhotos.slice(pageIndex*fitted.perPage,(pageIndex+1)*fitted.perPage);
         pagePhotos.forEach((photo,index)=>{const globalIndex=pageIndex*fitted.perPage+index,col=index%fitted.cols,row=Math.floor(index/fitted.cols);const x=marginPx+col*(itemW+exportGap),y=marginPx+row*(itemH+exportGap);ctx.fillStyle=frameColor;ctx.fillRect(x,y,itemW,itemH);const pad=Math.max(2,itemW*polaroidPadding/100),bottom=itemH*.2;drawAdjusted(ctx,images[globalIndex],photo,x+pad,y+pad,itemW-pad*2,itemH-bottom-pad);});
@@ -196,7 +197,7 @@ export default function Home() {
       <div className="creator">
         <div className="creatorHead"><div><p className="eyebrow">LIVE PREVIEW</p><h2>Your grid</h2></div><span>{Math.min(photos.length,targetCount)} of {targetCount} selected · {photos.length} in collection</span></div>
         {mode==="polaroid"&&totalPages>1&&<div className="pageNav"><button disabled={safePreviewPage===0} onClick={()=>setPreviewPage(Math.max(0,safePreviewPage-1))}>←</button><span>Page {safePreviewPage+1} of {totalPages}</span><button disabled={safePreviewPage===totalPages-1} onClick={()=>setPreviewPage(Math.min(totalPages-1,safePreviewPage+1))}>→</button></div>}
-        <div className={`paper ${orientation} zeroMargin`} style={{aspectRatio:`${ratio}`,"--cols":displayCols,"--gap":`${gap}px`,"--item-w":previewItemW?`${previewItemW}%`:"auto","--item-h":previewItemH?`${previewItemH}%`:"auto"} as React.CSSProperties}>
+        <div className={`paper ${orientation} zeroMargin`} style={{aspectRatio:`${ratio}`,"--page-bg":printBackground,"--cols":displayCols,"--gap":`${gap}px`,"--item-w":previewItemW?`${previewItemW}%`:"auto","--item-h":previewItemH?`${previewItemH}%`:"auto"} as React.CSSProperties}>
           <div className={`grid ${mode==="polaroid"?"fixedGrid":""}`}>
             {slots.map((photo,index)=>photo?<div className={`cell ${mode}`} key={photo.id} onDoubleClick={()=>setEditingId(photo.id)} title="Double-click to edit" style={mode==="polaroid"?{background:frameColor,"--polaroid-pad":`${polaroidPadding}%`} as React.CSSProperties:undefined}><div className="photoViewport"><img src={photo.url} alt={`Selected photo ${pageStart+index+1}`} style={{transform:`translate(calc(-50% + ${photo.offsetX}%), calc(-50% + ${photo.offsetY}%)) scale(${photo.zoom}) rotate(${photo.rotation}deg)`}}/></div><button className="editPhoto" onClick={()=>setEditingId(photo.id)} aria-label={`Crop and adjust photo ${pageStart+index+1}`}>✦ Edit</button><button className="remove" onClick={()=>removePhoto(photo.id)} aria-label={`Remove photo ${pageStart+index+1}`}>×</button></div>:<button className="empty" key={`slot-${pageStart+index}`} onClick={()=>inputRef.current?.click()}><span>+</span><small>{pageStart+index+1}</small></button>)}
           </div>
