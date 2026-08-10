@@ -113,6 +113,8 @@ h1 em { color:var(--orange); font-weight:400; }
 .editTools label { display:grid; grid-template-columns:1fr auto; font-size:12px; font-weight:800; }
 .editTools label .range { grid-column:1/-1; }
 .editTools output { color:#6b756d; font-weight:400; }
+.quickCrop { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:22px; }
+.quickCrop button { min-height:42px; border:1px solid var(--ink); background:#fff; font-size:11px; font-weight:800; cursor:pointer; }
 .rotateTools { display:grid; grid-template-columns:1fr 1fr; margin-top:28px; }
 .rotateTools button,.resetEdit { min-height:43px; border:1px solid var(--line); background:#f7f7f3; font-size:11px; font-weight:700; cursor:pointer; }
 .rotateTools button+button { border-left:0; }

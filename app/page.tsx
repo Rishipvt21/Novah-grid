@@ -6,7 +6,6 @@ type PaperSize = "A4" | "A5" | "A6" | "A7";
 type StyleMode = "photo" | "polaroid";
 type Orientation = "portrait" | "landscape";
 type PolaroidShape = "vertical" | "horizontal" | "square" | "custom";
-type PageMargin = "standard" | "zero";
 type Photo = { id:string; url:string; file:File; zoom:number; rotation:number; offsetX:number; offsetY:number };
 
 const paperPixels: Record<PaperSize,[number,number]> = { A4:[2480,3508], A5:[1748,2480], A6:[1240,1748], A7:[874,1240] };
@@ -62,6 +61,19 @@ function drawAdjusted(ctx:CanvasRenderingContext2D,image:HTMLImageElement,photo:
   ctx.rotate(photo.rotation*Math.PI/180); ctx.drawImage(image,-drawW/2,-drawH/2,drawW,drawH); ctx.restore();
 }
 
+function cropLimit(zoom:number) {
+  return Math.max(0,Math.min(65,(zoom-1)*45));
+}
+
+function clampedCrop(changes:Partial<Photo>, current:Photo) {
+  const zoom=changes.zoom??current.zoom, limit=cropLimit(zoom);
+  return {
+    ...changes,
+    offsetX:Math.max(-limit,Math.min(limit,changes.offsetX??current.offsetX)),
+    offsetY:Math.max(-limit,Math.min(limit,changes.offsetY??current.offsetY))
+  };
+}
+
 function ascii(value:string) { return new TextEncoder().encode(value); }
 function concatBytes(parts:Uint8Array[]) { const length=parts.reduce((n,p)=>n+p.length,0), out=new Uint8Array(length); let at=0; parts.forEach((p)=>{out.set(p,at);at+=p.length;}); return out; }
 function dataUrlBytes(dataUrl:string) { const binary=atob(dataUrl.split(",")[1]); const out=new Uint8Array(binary.length); for(let i=0;i<binary.length;i++) out[i]=binary.charCodeAt(i); return out; }
@@ -92,8 +104,8 @@ export default function Home() {
   const [photos,setPhotos]=useState<Photo[]>([]), [targetCount,setTargetCount]=useState(9);
   const [paper,setPaper]=useState<PaperSize>("A4"), [mode,setMode]=useState<StyleMode>("polaroid"), [orientation,setOrientation]=useState<Orientation>("portrait");
   const [frameColor,setFrameColor]=useState("#ffffff"), [polaroidPadding,setPolaroidPadding]=useState(5), [gap,setGap]=useState(10);
-  const [polaroidShape,setPolaroidShape]=useState<PolaroidShape>("vertical"), [customWidth,setCustomWidth]=useState(2.5), [customHeight,setCustomHeight]=useState(3.5);
-  const [pageMargin,setPageMargin]=useState<PageMargin>("standard"), [previewPage,setPreviewPage]=useState(0);
+  const [polaroidShape,setPolaroidShape]=useState<PolaroidShape>("vertical"), [customWidthCm,setCustomWidthCm]=useState(6.4), [customHeightCm,setCustomHeightCm]=useState(8.9);
+  const [previewPage,setPreviewPage]=useState(0);
   const [dragging,setDragging]=useState(false), [downloading,setDownloading]=useState(false), [editingId,setEditingId]=useState<string|null>(null);
   const inputRef=useRef<HTMLInputElement>(null), dragRef=useRef<{x:number;y:number;offsetX:number;offsetY:number}|null>(null);
 
@@ -101,11 +113,12 @@ export default function Home() {
   const pageW=orientation==="portrait"?baseW:baseH, pageH=orientation==="portrait"?baseH:baseW;
   const pagePtW=orientation==="portrait"?basePtW:basePtH, pagePtH=orientation==="portrait"?basePtH:basePtW;
   const ratio=pageW/pageH, previewWidth=720, previewHeight=previewWidth/ratio;
-  const [polaroidWidthIn,polaroidHeightIn]=polaroidShape==="custom"?[customWidth,customHeight]:presetSizes[polaroidShape];
-  const exportGap=Math.round((gap/previewWidth)*pageW), marginPx=pageMargin==="zero"?0:75;
+  const [polaroidWidthIn,polaroidHeightIn]=polaroidShape==="custom"?[customWidthCm/2.54,customHeightCm/2.54]:presetSizes[polaroidShape];
+  const exportGap=Math.round((gap/previewWidth)*pageW), marginPx=0;
   const polaroidAspect=polaroidWidthIn/polaroidHeightIn;
   const fitted=useMemo(()=>fittedPolaroidLayout(Math.max(photos.length,targetCount),pageW,pageH,polaroidAspect,exportGap,marginPx),[photos.length,targetCount,pageW,pageH,polaroidAspect,exportGap,marginPx]);
   const itemW=fitted.itemW, itemH=fitted.itemH;
+  const fittedWidthCm=itemW/300*2.54, fittedHeightCm=itemH/300*2.54;
   const fixed=useMemo(()=>fixedLayout(pageW,pageH,itemW,itemH,exportGap,marginPx),[pageW,pageH,itemW,itemH,exportGap,marginPx]);
   const adaptive=useMemo(()=>bestGrid(Math.max(photos.length,targetCount),previewWidth,previewHeight),[photos.length,targetCount,previewHeight]);
   const perPage=mode==="polaroid"?fitted.perPage:targetCount;
@@ -124,10 +137,10 @@ export default function Home() {
   function onFiles(event:ChangeEvent<HTMLInputElement>){if(event.target.files)addFiles(event.target.files);event.target.value="";}
   function onDrop(event:DragEvent<HTMLDivElement>){event.preventDefault();setDragging(false);addFiles(event.dataTransfer.files);}
   function removePhoto(id:string){setPhotos((current)=>{const p=current.find((x)=>x.id===id);if(p)URL.revokeObjectURL(p.url);return current.filter((x)=>x.id!==id);});}
-  function updatePhoto(id:string,changes:Partial<Photo>){setPhotos((current)=>current.map((p)=>p.id===id?{...p,...changes}:p));}
+  function updatePhoto(id:string,changes:Partial<Photo>){setPhotos((current)=>current.map((p)=>p.id===id?{...p,...clampedCrop(changes,p)}:p));}
   const editingPhoto=photos.find((p)=>p.id===editingId)??null;
   function startReposition(event:React.PointerEvent<HTMLDivElement>){if(!editingPhoto)return;event.currentTarget.setPointerCapture(event.pointerId);dragRef.current={x:event.clientX,y:event.clientY,offsetX:editingPhoto.offsetX,offsetY:editingPhoto.offsetY};}
-  function reposition(event:React.PointerEvent<HTMLDivElement>){if(!editingPhoto||!dragRef.current)return;const rect=event.currentTarget.getBoundingClientRect();updatePhoto(editingPhoto.id,{offsetX:Math.max(-75,Math.min(75,dragRef.current.offsetX+(event.clientX-dragRef.current.x)/rect.width*100)),offsetY:Math.max(-75,Math.min(75,dragRef.current.offsetY+(event.clientY-dragRef.current.y)/rect.height*100))});}
+  function reposition(event:React.PointerEvent<HTMLDivElement>){if(!editingPhoto||!dragRef.current)return;const rect=event.currentTarget.getBoundingClientRect(),limit=cropLimit(editingPhoto.zoom);updatePhoto(editingPhoto.id,{offsetX:Math.max(-limit,Math.min(limit,dragRef.current.offsetX+(event.clientX-dragRef.current.x)/rect.width*100)),offsetY:Math.max(-limit,Math.min(limit,dragRef.current.offsetY+(event.clientY-dragRef.current.y)/rect.height*100))});}
 
   async function renderPages(){
     const images=await Promise.all(photos.map((p)=>loadImage(p.url))), results:{jpeg:Uint8Array;widthPx:number;heightPx:number;widthPt:number;heightPt:number}[]=[];
@@ -139,7 +152,7 @@ export default function Home() {
         const pagePhotos=photos.slice(pageIndex*fitted.perPage,(pageIndex+1)*fitted.perPage);
         pagePhotos.forEach((photo,index)=>{const globalIndex=pageIndex*fitted.perPage+index,col=index%fitted.cols,row=Math.floor(index/fitted.cols);const x=marginPx+col*(itemW+exportGap),y=marginPx+row*(itemH+exportGap);ctx.fillStyle=frameColor;ctx.fillRect(x,y,itemW,itemH);const pad=Math.max(2,itemW*polaroidPadding/100),bottom=itemH*.2;drawAdjusted(ctx,images[globalIndex],photo,x+pad,y+pad,itemW-pad*2,itemH-bottom-pad);});
       } else {
-        const grid=bestGrid(photos.length,pageW,pageH),margin=pageMargin==="zero"?0:75,cellW=(pageW-margin*2-exportGap*(grid.cols-1))/grid.cols,cellH=(pageH-margin*2-exportGap*(grid.rows-1))/grid.rows;
+        const grid=bestGrid(photos.length,pageW,pageH),margin=0,cellW=(pageW-margin*2-exportGap*(grid.cols-1))/grid.cols,cellH=(pageH-margin*2-exportGap*(grid.rows-1))/grid.rows;
         photos.forEach((photo,index)=>{const col=index%grid.cols,row=Math.floor(index/grid.cols);drawAdjusted(ctx,images[index],photo,margin+col*(cellW+exportGap),margin+row*(cellH+exportGap),cellW,cellH);});
       }
       results.push({jpeg:dataUrlBytes(canvas.toDataURL("image/jpeg",.96)),widthPx:pageW,heightPx:pageH,widthPt:pagePtW,heightPt:pagePtH});
@@ -162,23 +175,22 @@ export default function Home() {
         {mode==="polaroid"&&<div className="polaroidOptions">
           <p className="controlTitle">Polaroid size</p>
           <div className="shapeOptions">{(["vertical","horizontal","square","custom"] as PolaroidShape[]).map((shape)=><button key={shape} className={polaroidShape===shape?"active":""} onClick={()=>setPolaroidShape(shape)}>{shape}</button>)}</div>
-          {polaroidShape==="custom"&&<div className="customSize"><label>Width (in)<input type="number" min="1" max="12" step="0.1" value={customWidth} onChange={(e)=>setCustomWidth(Math.max(1,Number(e.target.value)||1))}/></label><label>Height (in)<input type="number" min="1" max="12" step="0.1" value={customHeight} onChange={(e)=>setCustomHeight(Math.max(1,Number(e.target.value)||1))}/></label></div>}
-          <div className="sizeReadout"><b>{polaroidWidthIn} × {polaroidHeightIn} ratio</b><span>{invalidFixed?"Too large for this page":`${targetCount} on one ${paper} page · max fit`}</span></div>
+          {polaroidShape==="custom"&&<div className="customSize"><label>Width (cm)<input type="number" min="2.5" max="30" step="0.1" value={customWidthCm} onChange={(e)=>setCustomWidthCm(Math.max(2.5,Number(e.target.value)||2.5))}/></label><label>Height (cm)<input type="number" min="2.5" max="30" step="0.1" value={customHeightCm} onChange={(e)=>setCustomHeightCm(Math.max(2.5,Number(e.target.value)||2.5))}/></label></div>}
+          <div className="sizeReadout"><b>{fittedWidthCm.toFixed(1)} × {fittedHeightCm.toFixed(1)} cm each</b><span>{invalidFixed?"Too large for this page":`${targetCount} on one ${paper} ${orientation} page · max fit`}</span></div>
         </div>}
         <div className="step"><span>03</span><div><b>Print settings</b><small>RGB PDF rasterized at true 300 DPI.</small></div></div>
         <label>Paper size<select value={paper} onChange={(e)=>{setPaper(e.target.value as PaperSize);setPreviewPage(0);}}><option>A4</option><option>A5</option><option>A6</option><option>A7</option></select></label>
         <div className="orientation"><button className={orientation==="portrait"?"active":""} onClick={()=>{setOrientation("portrait");setPreviewPage(0);}}>▯ Portrait</button><button className={orientation==="landscape"?"active":""} onClick={()=>{setOrientation("landscape");setPreviewPage(0);}}>▭ Landscape</button></div>
-        <p className="controlTitle">Whole-page margin</p><div className="orientation"><button className={pageMargin==="standard"?"active":""} onClick={()=>setPageMargin("standard")}>¼″ margin</button><button className={pageMargin==="zero"?"active":""} onClick={()=>setPageMargin("zero")}>Zero / borderless</button></div>
         <label>Item spacing <output>{gap}px</output><input aria-label="Grid spacing" className="range" type="range" min="0" max="24" value={gap} onChange={(e)=>setGap(Number(e.target.value))}/></label>
         {mode==="polaroid"&&<><label>Padding thickness <output>{polaroidPadding}%</output><input aria-label="Polaroid padding thickness" className="range" type="range" min="1" max="12" value={polaroidPadding} onChange={(e)=>setPolaroidPadding(Number(e.target.value))}/></label><label>Frame color<input className="color" type="color" value={frameColor} onChange={(e)=>setFrameColor(e.target.value)}/></label></>}
-        {invalidFixed&&<p className="sizeError">This Polaroid size does not fit the selected page. Choose a larger page, rotate it, use zero margin, or reduce the custom size.</p>}
+        {invalidFixed&&<p className="sizeError">This Polaroid size does not fit the selected page. Choose a larger page, rotate it, or reduce the custom size.</p>}
         <button className="download" disabled={!photos.length||downloading||invalidFixed} onClick={downloadPdf}>{downloading?"Building PDF…":`Download ${paper} · 300 DPI PDF`}<span>↓</span></button>
         <p className="pdfNote">DeviceRGB · physical page size · Polaroids auto-fit one page</p>
       </aside>
       <div className="creator">
         <div className="creatorHead"><div><p className="eyebrow">LIVE PREVIEW</p><h2>Your grid</h2></div><span>{photos.length} of {targetCount} photos added</span></div>
         {mode==="polaroid"&&totalPages>1&&<div className="pageNav"><button disabled={safePreviewPage===0} onClick={()=>setPreviewPage(Math.max(0,safePreviewPage-1))}>←</button><span>Page {safePreviewPage+1} of {totalPages}</span><button disabled={safePreviewPage===totalPages-1} onClick={()=>setPreviewPage(Math.min(totalPages-1,safePreviewPage+1))}>→</button></div>}
-        <div className={`paper ${orientation} ${pageMargin==="zero"?"zeroMargin":""}`} style={{aspectRatio:`${ratio}`,"--cols":displayCols,"--gap":`${gap}px`,"--item-w":previewItemW?`${previewItemW}%`:"auto","--item-h":previewItemH?`${previewItemH}%`:"auto"} as React.CSSProperties}>
+        <div className={`paper ${orientation} zeroMargin`} style={{aspectRatio:`${ratio}`,"--cols":displayCols,"--gap":`${gap}px`,"--item-w":previewItemW?`${previewItemW}%`:"auto","--item-h":previewItemH?`${previewItemH}%`:"auto"} as React.CSSProperties}>
           <div className={`grid ${mode==="polaroid"?"fixedGrid":""}`}>
             {slots.map((photo,index)=>photo?<div className={`cell ${mode}`} key={photo.id} onDoubleClick={()=>setEditingId(photo.id)} title="Double-click to edit" style={mode==="polaroid"?{background:frameColor,"--polaroid-pad":`${polaroidPadding}%`} as React.CSSProperties:undefined}><div className="photoViewport"><img src={photo.url} alt={`Selected photo ${pageStart+index+1}`} style={{transform:`translate(calc(-50% + ${photo.offsetX}%), calc(-50% + ${photo.offsetY}%)) scale(${photo.zoom}) rotate(${photo.rotation}deg)`}}/></div><button className="editPhoto" onClick={()=>setEditingId(photo.id)} aria-label={`Crop and adjust photo ${pageStart+index+1}`}>✦ Edit</button><button className="remove" onClick={()=>removePhoto(photo.id)} aria-label={`Remove photo ${pageStart+index+1}`}>×</button></div>:<button className="empty" key={`slot-${pageStart+index}`} onClick={()=>inputRef.current?.click()}><span>+</span><small>{pageStart+index+1}</small></button>)}
           </div>
@@ -187,7 +199,7 @@ export default function Home() {
         <div className={`dropzone ${dragging?"dragging":""}`} onDragOver={(e)=>{e.preventDefault();setDragging(true);}} onDragLeave={()=>setDragging(false)} onDrop={onDrop} onClick={()=>inputRef.current?.click()} role="button" tabIndex={0} onKeyDown={(e)=>e.key==="Enter"&&inputRef.current?.click()}><input ref={inputRef} type="file" accept="image/*" multiple onChange={onFiles} hidden/><span className="uploadIcon">↑</span><div><b>Drop your photos here</b><small>or click to browse · JPG, PNG, WEBP</small></div><button>Choose photos</button></div>
       </div>
     </section>
-    {editingPhoto&&<div className="editorBackdrop" role="presentation" onMouseDown={(e)=>e.target===e.currentTarget&&setEditingId(null)}><section className="photoEditor" role="dialog" aria-modal="true" aria-label="Edit individual photo"><div className="editorHead"><div><p className="eyebrow">INDIVIDUAL PHOTO</p><h2>Crop & adjust</h2></div><button onClick={()=>setEditingId(null)} aria-label="Close photo editor">×</button></div><div className="editorBody"><div className="editStageWrap"><div className="editStage" style={{aspectRatio:`${Math.max(1,itemW-(itemW*polaroidPadding/100)*2)}/${Math.max(1,itemH*.8-(itemW*polaroidPadding/100))}`}} onPointerDown={startReposition} onPointerMove={reposition} onPointerUp={()=>{dragRef.current=null;}} onPointerCancel={()=>{dragRef.current=null;}}><img draggable="false" src={editingPhoto.url} alt="Photo being edited" style={{transform:`translate(calc(-50% + ${editingPhoto.offsetX}%), calc(-50% + ${editingPhoto.offsetY}%)) scale(${editingPhoto.zoom}) rotate(${editingPhoto.rotation}deg)`}}/><span>Drag to reposition</span></div></div><div className="editTools"><label>Zoom <output>{Math.round(editingPhoto.zoom*100)}%</output><input aria-label="Photo zoom" className="range" type="range" min="1" max="3" step=".01" value={editingPhoto.zoom} onChange={(e)=>updatePhoto(editingPhoto.id,{zoom:Number(e.target.value)})}/></label><div className="rotateTools"><button onClick={()=>updatePhoto(editingPhoto.id,{rotation:editingPhoto.rotation-90})}>↶ Rotate left</button><button onClick={()=>updatePhoto(editingPhoto.id,{rotation:editingPhoto.rotation+90})}>↷ Rotate right</button></div><p>Position: {Math.round(editingPhoto.offsetX)}, {Math.round(editingPhoto.offsetY)} · Rotation: {editingPhoto.rotation}°</p><button className="resetEdit" onClick={()=>updatePhoto(editingPhoto.id,{zoom:1,rotation:0,offsetX:0,offsetY:0})}>Reset photo</button></div></div><div className="editorFooter"><small>Changes apply only to this image and its PDF output.</small><button onClick={()=>setEditingId(null)}>Done</button></div></section></div>}
+    {editingPhoto&&<div className="editorBackdrop" role="presentation" onMouseDown={(e)=>e.target===e.currentTarget&&setEditingId(null)}><section className="photoEditor" role="dialog" aria-modal="true" aria-label="Edit individual photo"><div className="editorHead"><div><p className="eyebrow">INDIVIDUAL PHOTO</p><h2>Crop & adjust</h2></div><button onClick={()=>setEditingId(null)} aria-label="Close photo editor">×</button></div><div className="editorBody"><div className="editStageWrap"><div className="editStage" style={{aspectRatio:`${Math.max(1,itemW-(itemW*polaroidPadding/100)*2)}/${Math.max(1,itemH*.8-(itemW*polaroidPadding/100))}`}} onPointerDown={startReposition} onPointerMove={reposition} onPointerUp={()=>{dragRef.current=null;}} onPointerCancel={()=>{dragRef.current=null;}}><img draggable="false" src={editingPhoto.url} alt="Photo being edited" style={{transform:`translate(calc(-50% + ${editingPhoto.offsetX}%), calc(-50% + ${editingPhoto.offsetY}%)) scale(${editingPhoto.zoom}) rotate(${editingPhoto.rotation}deg)`}}/><span>Drag photo inside frame</span></div></div><div className="editTools"><label>Zoom <output>{Math.round(editingPhoto.zoom*100)}%</output><input aria-label="Photo zoom" className="range" type="range" min="1" max="3" step=".01" value={editingPhoto.zoom} onChange={(e)=>updatePhoto(editingPhoto.id,{zoom:Number(e.target.value)})}/></label><div className="quickCrop"><button onClick={()=>updatePhoto(editingPhoto.id,{offsetX:0,offsetY:0})}>Center photo</button><button onClick={()=>updatePhoto(editingPhoto.id,{zoom:1.25,offsetX:0,offsetY:0})}>Fill frame</button></div><div className="rotateTools"><button onClick={()=>updatePhoto(editingPhoto.id,{rotation:editingPhoto.rotation-90,offsetX:0,offsetY:0})}>↶ Rotate left</button><button onClick={()=>updatePhoto(editingPhoto.id,{rotation:editingPhoto.rotation+90,offsetX:0,offsetY:0})}>↷ Rotate right</button></div><p>Drag is locked inside the border so no empty area appears.</p><button className="resetEdit" onClick={()=>updatePhoto(editingPhoto.id,{zoom:1,rotation:0,offsetX:0,offsetY:0})}>Reset photo</button></div></div><div className="editorFooter"><small>Changes apply only to this image and its PDF output.</small><button onClick={()=>setEditingId(null)}>Done</button></div></section></div>}
     <footer><span>NOOVAH GRIDS</span><p>Arrange beautifully. Print confidently.</p><small>All processing happens locally in your browser.</small></footer>
   </main>;
 }
