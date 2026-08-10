@@ -116,11 +116,11 @@ export default function Home() {
   const [polaroidWidthIn,polaroidHeightIn]=polaroidShape==="custom"?[customWidthCm/2.54,customHeightCm/2.54]:presetSizes[polaroidShape];
   const exportGap=Math.round((gap/previewWidth)*pageW), marginPx=0;
   const polaroidAspect=polaroidWidthIn/polaroidHeightIn;
-  const fitted=useMemo(()=>fittedPolaroidLayout(Math.max(photos.length,targetCount),pageW,pageH,polaroidAspect,exportGap,marginPx),[photos.length,targetCount,pageW,pageH,polaroidAspect,exportGap,marginPx]);
+  const fitted=useMemo(()=>fittedPolaroidLayout(targetCount,pageW,pageH,polaroidAspect,exportGap,marginPx),[targetCount,pageW,pageH,polaroidAspect,exportGap,marginPx]);
   const itemW=fitted.itemW, itemH=fitted.itemH;
   const fittedWidthCm=itemW/300*2.54, fittedHeightCm=itemH/300*2.54;
   const fixed=useMemo(()=>fixedLayout(pageW,pageH,itemW,itemH,exportGap,marginPx),[pageW,pageH,itemW,itemH,exportGap,marginPx]);
-  const adaptive=useMemo(()=>bestGrid(Math.max(photos.length,targetCount),previewWidth,previewHeight),[photos.length,targetCount,previewHeight]);
+  const adaptive=useMemo(()=>bestGrid(targetCount,previewWidth,previewHeight),[targetCount,previewHeight]);
   const perPage=mode==="polaroid"?fitted.perPage:targetCount;
   const totalPages=perPage>0?Math.max(1,Math.ceil(targetCount/perPage)):1;
   const safePreviewPage=Math.min(previewPage,totalPages-1);
@@ -128,12 +128,15 @@ export default function Home() {
   const displayCols=mode==="polaroid"?Math.max(1,fitted.cols):adaptive.cols;
   const pageStart=mode==="polaroid"?safePreviewPage*Math.max(1,perPage):0;
   const displayedCount=mode==="polaroid"?Math.min(Math.max(1,perPage),Math.max(0,targetCount-pageStart)):targetCount;
-  const slots=Array.from({length:displayedCount},(_,i)=>photos[pageStart+i]);
+  const selectedPhotos=photos.slice(0,targetCount);
+  const missingCount=Math.max(0,targetCount-photos.length);
+  const missingText=missingCount===1?"Add 1 more photo to the collection":`Add ${missingCount} more photos to the collection`;
+  const slots=Array.from({length:displayedCount},(_,i)=>selectedPhotos[pageStart+i]);
   const previewItemW=mode==="polaroid"?(itemW/pageW)*100:undefined;
   const previewItemH=mode==="polaroid"?(itemH/pageH)*100:undefined;
 
-  function changeTarget(next:number){const safe=Math.max(1,Math.min(30,next));setTargetCount(safe);setPhotos((current)=>{current.slice(safe).forEach((p)=>URL.revokeObjectURL(p.url));return current.slice(0,safe);});}
-  function addFiles(files:FileList|File[]){const accepted=Array.from(files).filter((f)=>f.type.startsWith("image/"));setPhotos((current)=>{const space=Math.max(0,targetCount-current.length);return [...current,...accepted.slice(0,space).map((file)=>({id:`${file.name}-${file.lastModified}-${crypto.randomUUID()}`,file,url:URL.createObjectURL(file),zoom:1,rotation:0,offsetX:0,offsetY:0}))];});}
+  function changeTarget(next:number){setTargetCount(Math.max(1,Math.min(30,next)));}
+  function addFiles(files:FileList|File[]){const accepted=Array.from(files).filter((f)=>f.type.startsWith("image/"));setPhotos((current)=>[...current,...accepted.map((file)=>({id:`${file.name}-${file.lastModified}-${crypto.randomUUID()}`,file,url:URL.createObjectURL(file),zoom:1,rotation:0,offsetX:0,offsetY:0}))]);}
   function onFiles(event:ChangeEvent<HTMLInputElement>){if(event.target.files)addFiles(event.target.files);event.target.value="";}
   function onDrop(event:DragEvent<HTMLDivElement>){event.preventDefault();setDragging(false);addFiles(event.dataTransfer.files);}
   function removePhoto(id:string){setPhotos((current)=>{const p=current.find((x)=>x.id===id);if(p)URL.revokeObjectURL(p.url);return current.filter((x)=>x.id!==id);});}
@@ -143,24 +146,25 @@ export default function Home() {
   function reposition(event:React.PointerEvent<HTMLDivElement>){if(!editingPhoto||!dragRef.current)return;const rect=event.currentTarget.getBoundingClientRect(),limit=cropLimit(editingPhoto.zoom);updatePhoto(editingPhoto.id,{offsetX:Math.max(-limit,Math.min(limit,dragRef.current.offsetX+(event.clientX-dragRef.current.x)/rect.width*100)),offsetY:Math.max(-limit,Math.min(limit,dragRef.current.offsetY+(event.clientY-dragRef.current.y)/rect.height*100))});}
 
   async function renderPages(){
-    const images=await Promise.all(photos.map((p)=>loadImage(p.url))), results:{jpeg:Uint8Array;widthPx:number;heightPx:number;widthPt:number;heightPt:number}[]=[];
-    const pageCount=mode==="polaroid"?Math.max(1,Math.ceil(photos.length/fitted.perPage)):1;
+    const exportPhotos=photos.slice(0,targetCount);
+    const images=await Promise.all(exportPhotos.map((p)=>loadImage(p.url))), results:{jpeg:Uint8Array;widthPx:number;heightPx:number;widthPt:number;heightPt:number}[]=[];
+    const pageCount=mode==="polaroid"?Math.max(1,Math.ceil(exportPhotos.length/fitted.perPage)):1;
     for(let pageIndex=0;pageIndex<pageCount;pageIndex++){
       const canvas=document.createElement("canvas");canvas.width=pageW;canvas.height=pageH;const ctx=canvas.getContext("2d",{alpha:false});if(!ctx)continue;
       ctx.fillStyle="#ffffff";ctx.fillRect(0,0,pageW,pageH);
       if(mode==="polaroid"){
-        const pagePhotos=photos.slice(pageIndex*fitted.perPage,(pageIndex+1)*fitted.perPage);
+        const pagePhotos=exportPhotos.slice(pageIndex*fitted.perPage,(pageIndex+1)*fitted.perPage);
         pagePhotos.forEach((photo,index)=>{const globalIndex=pageIndex*fitted.perPage+index,col=index%fitted.cols,row=Math.floor(index/fitted.cols);const x=marginPx+col*(itemW+exportGap),y=marginPx+row*(itemH+exportGap);ctx.fillStyle=frameColor;ctx.fillRect(x,y,itemW,itemH);const pad=Math.max(2,itemW*polaroidPadding/100),bottom=itemH*.2;drawAdjusted(ctx,images[globalIndex],photo,x+pad,y+pad,itemW-pad*2,itemH-bottom-pad);});
       } else {
-        const grid=bestGrid(photos.length,pageW,pageH),margin=0,cellW=(pageW-margin*2-exportGap*(grid.cols-1))/grid.cols,cellH=(pageH-margin*2-exportGap*(grid.rows-1))/grid.rows;
-        photos.forEach((photo,index)=>{const col=index%grid.cols,row=Math.floor(index/grid.cols);drawAdjusted(ctx,images[index],photo,margin+col*(cellW+exportGap),margin+row*(cellH+exportGap),cellW,cellH);});
+        const grid=bestGrid(exportPhotos.length,pageW,pageH),margin=0,cellW=(pageW-margin*2-exportGap*(grid.cols-1))/grid.cols,cellH=(pageH-margin*2-exportGap*(grid.rows-1))/grid.rows;
+        exportPhotos.forEach((photo,index)=>{const col=index%grid.cols,row=Math.floor(index/grid.cols);drawAdjusted(ctx,images[index],photo,margin+col*(cellW+exportGap),margin+row*(cellH+exportGap),cellW,cellH);});
       }
       results.push({jpeg:dataUrlBytes(canvas.toDataURL("image/jpeg",.96)),widthPx:pageW,heightPx:pageH,widthPt:pagePtW,heightPt:pagePtH});
     }
     return results;
   }
 
-  async function downloadPdf(){if(!photos.length||invalidFixed)return;setDownloading(true);try{const pages=await renderPages();const pdf=buildRgbPdf(pages);const url=URL.createObjectURL(new Blob([pdf],{type:"application/pdf"}));const link=document.createElement("a");link.href=url;link.download=`noovah-grid-${paper.toLowerCase()}-300dpi-rgb.pdf`;link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}finally{setDownloading(false);}}
+  async function downloadPdf(){if(missingCount>0||invalidFixed)return;setDownloading(true);try{const pages=await renderPages();const pdf=buildRgbPdf(pages);const url=URL.createObjectURL(new Blob([pdf],{type:"application/pdf"}));const link=document.createElement("a");link.href=url;link.download=`noovah-grid-${paper.toLowerCase()}-300dpi-rgb.pdf`;link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}finally{setDownloading(false);}}
 
   return <main>
     <header className="topbar"><a className="brand" href="#top" aria-label="Noovah Grids home"><span className="brandMark"><i/><i/><i/><i/></span><span>NOOVAH <b>GRIDS</b></span></a><p>Private by design · Your photos stay in your browser</p></header>
@@ -184,19 +188,21 @@ export default function Home() {
         <label>Item spacing <output>{gap}px</output><input aria-label="Grid spacing" className="range" type="range" min="0" max="24" value={gap} onChange={(e)=>setGap(Number(e.target.value))}/></label>
         {mode==="polaroid"&&<><label>Padding thickness <output>{polaroidPadding}%</output><input aria-label="Polaroid padding thickness" className="range" type="range" min="1" max="12" value={polaroidPadding} onChange={(e)=>setPolaroidPadding(Number(e.target.value))}/></label><label>Frame color<input className="color" type="color" value={frameColor} onChange={(e)=>setFrameColor(e.target.value)}/></label></>}
         {invalidFixed&&<p className="sizeError">This Polaroid size does not fit the selected page. Choose a larger page, rotate it, or reduce the custom size.</p>}
-        <button className="download" disabled={!photos.length||downloading||invalidFixed} onClick={downloadPdf}>{downloading?"Building PDF…":`Download ${paper} · 300 DPI PDF`}<span>↓</span></button>
+        <button className="download" disabled={missingCount>0||downloading||invalidFixed} onClick={downloadPdf}>{downloading?"Building PDF…":`Download ${paper} · 300 DPI PDF`}<span>↓</span></button>
         <p className="pdfNote">DeviceRGB · physical page size · Polaroids auto-fit one page</p>
       </aside>
       <div className="creator">
-        <div className="creatorHead"><div><p className="eyebrow">LIVE PREVIEW</p><h2>Your grid</h2></div><span>{photos.length} of {targetCount} photos added</span></div>
+        <div className="creatorHead"><div><p className="eyebrow">LIVE PREVIEW</p><h2>Your grid</h2></div><span>{Math.min(photos.length,targetCount)} of {targetCount} selected · {photos.length} in collection</span></div>
         {mode==="polaroid"&&totalPages>1&&<div className="pageNav"><button disabled={safePreviewPage===0} onClick={()=>setPreviewPage(Math.max(0,safePreviewPage-1))}>←</button><span>Page {safePreviewPage+1} of {totalPages}</span><button disabled={safePreviewPage===totalPages-1} onClick={()=>setPreviewPage(Math.min(totalPages-1,safePreviewPage+1))}>→</button></div>}
         <div className={`paper ${orientation} zeroMargin`} style={{aspectRatio:`${ratio}`,"--cols":displayCols,"--gap":`${gap}px`,"--item-w":previewItemW?`${previewItemW}%`:"auto","--item-h":previewItemH?`${previewItemH}%`:"auto"} as React.CSSProperties}>
           <div className={`grid ${mode==="polaroid"?"fixedGrid":""}`}>
             {slots.map((photo,index)=>photo?<div className={`cell ${mode}`} key={photo.id} onDoubleClick={()=>setEditingId(photo.id)} title="Double-click to edit" style={mode==="polaroid"?{background:frameColor,"--polaroid-pad":`${polaroidPadding}%`} as React.CSSProperties:undefined}><div className="photoViewport"><img src={photo.url} alt={`Selected photo ${pageStart+index+1}`} style={{transform:`translate(calc(-50% + ${photo.offsetX}%), calc(-50% + ${photo.offsetY}%)) scale(${photo.zoom}) rotate(${photo.rotation}deg)`}}/></div><button className="editPhoto" onClick={()=>setEditingId(photo.id)} aria-label={`Crop and adjust photo ${pageStart+index+1}`}>✦ Edit</button><button className="remove" onClick={()=>removePhoto(photo.id)} aria-label={`Remove photo ${pageStart+index+1}`}>×</button></div>:<button className="empty" key={`slot-${pageStart+index}`} onClick={()=>inputRef.current?.click()}><span>+</span><small>{pageStart+index+1}</small></button>)}
           </div>
         </div>
+        {missingCount>0&&<p className="missingPhotos">{missingText}</p>}
         <p className="doubleClickHint">Tip: double-click any photo to crop, zoom, rotate, or reposition it.</p>
-        <div className={`dropzone ${dragging?"dragging":""}`} onDragOver={(e)=>{e.preventDefault();setDragging(true);}} onDragLeave={()=>setDragging(false)} onDrop={onDrop} onClick={()=>inputRef.current?.click()} role="button" tabIndex={0} onKeyDown={(e)=>e.key==="Enter"&&inputRef.current?.click()}><input ref={inputRef} type="file" accept="image/*" multiple onChange={onFiles} hidden/><span className="uploadIcon">↑</span><div><b>Drop your photos here</b><small>or click to browse · JPG, PNG, WEBP</small></div><button>Choose photos</button></div>
+        <div className={`dropzone ${dragging?"dragging":""}`} onDragOver={(e)=>{e.preventDefault();setDragging(true);}} onDragLeave={()=>setDragging(false)} onDrop={onDrop} onClick={()=>inputRef.current?.click()} role="button" tabIndex={0} onKeyDown={(e)=>e.key==="Enter"&&inputRef.current?.click()}><input ref={inputRef} type="file" accept="image/*" multiple onChange={onFiles} hidden/><span className="uploadIcon">↑</span><div><b>Add photos to collection</b><small>{photos.length} photo{photos.length===1?"":"s"} in collection · JPG, PNG, WEBP</small></div><button>Add photos</button></div>
+        {photos.length>0&&<section className="collectionPanel" aria-label="Photo collection"><div className="collectionHead"><b>Collection</b><span>{photos.length} photo{photos.length===1?"":"s"} · first {Math.min(photos.length,targetCount)} used</span></div><div className="collectionGrid">{photos.map((photo,index)=><div className={`collectionItem ${index<targetCount?"used":""}`} key={photo.id}><img src={photo.url} alt={`Collection photo ${index+1}`}/><span>{index<targetCount?`Used ${index+1}`:"Extra"}</span><button onClick={()=>removePhoto(photo.id)} aria-label={`Remove collection photo ${index+1}`}>×</button></div>)}</div></section>}
       </div>
     </section>
     {editingPhoto&&<div className="editorBackdrop" role="presentation" onMouseDown={(e)=>e.target===e.currentTarget&&setEditingId(null)}><section className="photoEditor" role="dialog" aria-modal="true" aria-label="Edit individual photo"><div className="editorHead"><div><p className="eyebrow">INDIVIDUAL PHOTO</p><h2>Crop & adjust</h2></div><button onClick={()=>setEditingId(null)} aria-label="Close photo editor">×</button></div><div className="editorBody"><div className="editStageWrap"><div className="editStage" style={{aspectRatio:`${Math.max(1,itemW-(itemW*polaroidPadding/100)*2)}/${Math.max(1,itemH*.8-(itemW*polaroidPadding/100))}`}} onPointerDown={startReposition} onPointerMove={reposition} onPointerUp={()=>{dragRef.current=null;}} onPointerCancel={()=>{dragRef.current=null;}}><img draggable="false" src={editingPhoto.url} alt="Photo being edited" style={{transform:`translate(calc(-50% + ${editingPhoto.offsetX}%), calc(-50% + ${editingPhoto.offsetY}%)) scale(${editingPhoto.zoom}) rotate(${editingPhoto.rotation}deg)`}}/><span>Drag photo inside frame</span></div></div><div className="editTools"><label>Zoom <output>{Math.round(editingPhoto.zoom*100)}%</output><input aria-label="Photo zoom" className="range" type="range" min="1" max="3" step=".01" value={editingPhoto.zoom} onChange={(e)=>updatePhoto(editingPhoto.id,{zoom:Number(e.target.value)})}/></label><div className="quickCrop"><button onClick={()=>updatePhoto(editingPhoto.id,{offsetX:0,offsetY:0})}>Center photo</button><button onClick={()=>updatePhoto(editingPhoto.id,{zoom:1.25,offsetX:0,offsetY:0})}>Fill frame</button></div><div className="rotateTools"><button onClick={()=>updatePhoto(editingPhoto.id,{rotation:editingPhoto.rotation-90,offsetX:0,offsetY:0})}>↶ Rotate left</button><button onClick={()=>updatePhoto(editingPhoto.id,{rotation:editingPhoto.rotation+90,offsetX:0,offsetY:0})}>↷ Rotate right</button></div><p>Drag is locked inside the border so no empty area appears.</p><button className="resetEdit" onClick={()=>updatePhoto(editingPhoto.id,{zoom:1,rotation:0,offsetX:0,offsetY:0})}>Reset photo</button></div></div><div className="editorFooter"><small>Changes apply only to this image and its PDF output.</small><button onClick={()=>setEditingId(null)}>Done</button></div></section></div>}

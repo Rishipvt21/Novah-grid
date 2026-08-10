@@ -93,11 +93,22 @@ h1 em { color:var(--orange); font-weight:400; }
 .dropzone b { font-size:13px; }
 .dropzone small { font-size:10px; color:#7b847d; }
 .dropzone button { margin-left:auto; border:1px solid var(--ink); background:#fff; padding:10px 14px; font-size:11px; font-weight:700; }
+.collectionPanel { max-width:780px; margin:18px auto 0; background:#fff; border:1px solid var(--line); padding:14px; }
+.collectionHead { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:12px; }
+.collectionHead b { font-size:13px; }
+.collectionHead span { color:#737d76; font-size:10px; }
+.collectionGrid { display:grid; grid-template-columns:repeat(auto-fill,minmax(82px,1fr)); gap:10px; }
+.collectionItem { position:relative; aspect-ratio:1; overflow:hidden; background:#e9e8e2; border:2px solid transparent; }
+.collectionItem.used { border-color:var(--orange); }
+.collectionItem img { width:100%; height:100%; object-fit:cover; display:block; }
+.collectionItem span { position:absolute; left:5px; bottom:5px; padding:4px 5px; background:#17221dcc; color:#fff; font-size:8px; font-weight:800; }
+.collectionItem button { position:absolute; top:5px; right:5px; width:24px; height:24px; border:0; border-radius:50%; background:#fffffff0; color:var(--ink); font-size:17px; line-height:1; cursor:pointer; box-shadow:0 2px 8px #17221d30; }
 .pageNav { max-width:780px; margin:0 auto 12px; display:flex; align-items:center; justify-content:center; gap:14px; }
 .pageNav button { width:34px; height:30px; border:1px solid var(--line); background:#fff; cursor:pointer; }
 .pageNav button:disabled { opacity:.35; cursor:not-allowed; }
 .pageNav span { font-size:10px; font-weight:800; }
 .doubleClickHint { max-width:780px; margin:11px auto 0; font-size:9px; color:#778078; text-align:center; }
+.missingPhotos { max-width:780px; margin:14px auto 0; padding:11px 14px; background:#fff7f2; border:1px solid #efc2ad; color:#8c3419; font-size:12px; font-weight:800; text-align:center; }
 .editorBackdrop { position:fixed; inset:0; z-index:50; padding:24px; display:grid; place-items:center; background:#101713c7; backdrop-filter:blur(5px); }
 .photoEditor { width:min(900px,100%); max-height:calc(100vh - 48px); overflow:auto; background:#f8f7f3; box-shadow:0 24px 80px #0006; }
 .editorHead { padding:24px 28px; border-bottom:1px solid var(--line); display:flex; justify-content:space-between; align-items:center; }
